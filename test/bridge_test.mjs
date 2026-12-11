@@ -10,7 +10,8 @@ import {
 import {
   CodexCdpClient,
   composerSteerExpression,
-  rendererActionExpression
+  rendererActionExpression,
+  sidebarSlots
 } from "../src/bridge/codex-cdp.mjs";
 
 const UUID = "f6805b8a-332a-43a0-a118-52d3e59542f6";
@@ -208,7 +209,33 @@ test("pin renderer action accepts German pin and unpin controls", () => {
   }
 });
 
-test("task DOM fallback clicks the thread row instead of nested Pin or Unpin controls", async () => {
+test("sidebar status supplies active and working chats when native slots are unavailable", () => {
+  const makeRow = (id, title, indicator, kind = "local") => ({
+    getAttribute(name) {
+      return {
+        "data-app-action-sidebar-thread-id": id,
+        "data-app-action-sidebar-thread-title": title,
+        "data-app-action-sidebar-thread-kind": kind,
+        "data-sidebar-indicator": indicator
+      }[name] ?? null;
+    },
+    querySelector: () => null
+  });
+  const rows = [
+    makeRow("local:recent", "Recent", "unread"),
+    makeRow("local:current", "Selected", "scheduled"),
+    makeRow("local:running", "Working", "working"),
+    makeRow("running", "Duplicate", "working"),
+    makeRow("cloud:thread", "Cloud", "unread", "cloud")
+  ];
+  const slots = sidebarSlots({ querySelectorAll: () => rows }, "current");
+  assert.deepEqual(slots.map(slot => [slot.title, slot.status, slot.selected]), [
+    ["Selected", "idle", true], ["Working", "working", false], ["Recent", "unread", false],
+    [null, "off", false], [null, "off", false], [null, "off", false]
+  ]);
+});
+
+test("task DOM fallback clicks the thread control instead of nested Pin or Unpin controls", async () => {
   let taskClicks = 0;
   let pinClicks = 0;
   const pinButton = {
@@ -243,6 +270,19 @@ test("task DOM fallback clicks the thread row instead of nested Pin or Unpin con
 
   assert.equal(taskClicks, 1);
   assert.equal(pinClicks, 0, "Task navigation must never click a nested Pin control");
+
+  const threadButton = { ...item, matches: () => false };
+  const wrapper = {
+    ...item,
+    matches: selector => selector === "[data-app-action-sidebar-thread-row]",
+    querySelector: selector => selector === "button[data-interactive-row-button]" ? threadButton : pinButton,
+    click: () => assert.fail("The newer row forwards navigation through its button")
+  };
+  client.evaluate = expression => vm.runInNewContext(expression, {
+    document: { ...document, querySelectorAll: () => [wrapper] }
+  });
+  await client.activateThread(`local:${UUID}`);
+  assert.equal(taskClicks, 2);
 
   const pinControl = {
     ...item,

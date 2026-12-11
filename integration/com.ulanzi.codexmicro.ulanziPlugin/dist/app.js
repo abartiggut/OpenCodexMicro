@@ -3917,9 +3917,16 @@ function createWindowsBridgeInstaller({
     }
     throw new Error("Codex Bridge did not start.");
   }
+  async function stopService() {
+    const probe = await probeBridge();
+    if (probe.serviceOnline && Number.isSafeInteger(probe.pid) && probe.pid > 0) {
+      await execute("taskkill.exe", ["/PID", String(probe.pid), "/F"]);
+    }
+  }
   async function install() {
     if (!await exists(bundledRuntime)) throw new Error("Bundled Bridge runtime is missing.");
     const runtime = await selectWindowsNodeRuntime({ nodeExecutable, environmentPath, execute });
+    const replacing = await exists(bridgeRuntime);
     await (0, import_promises.mkdir)(appRoot, { recursive: true });
     await (0, import_promises.copyFile)(bundledRuntime, bridgeRuntime);
     await (0, import_promises.writeFile)(launcher, windowsLauncher());
@@ -3934,6 +3941,7 @@ function createWindowsBridgeInstaller({
       installedAt: (/* @__PURE__ */ new Date()).toISOString()
     }, null, 2)}
 `);
+    if (replacing) await stopService();
     await ensureService();
     return status();
   }
@@ -3948,10 +3956,7 @@ function createWindowsBridgeInstaller({
     return launch();
   }
   async function uninstall() {
-    const probe = await probeBridge();
-    if (probe.serviceOnline && Number.isInteger(probe.pid)) {
-      await execute("taskkill.exe", ["/PID", String(probe.pid), "/F"]);
-    }
+    await stopService();
     await (0, import_promises.rm)(appRoot, { recursive: true, force: true });
     return status();
   }

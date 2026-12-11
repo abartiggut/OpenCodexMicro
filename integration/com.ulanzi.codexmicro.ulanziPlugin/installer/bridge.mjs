@@ -4430,7 +4430,42 @@ var ENABLE_EXPRESSION = `(async () => {
   }
   return { ready: clients.length > 0, clients: clients.length };
 })()`;
-var SNAPSHOT_EXPRESSION = `(async () => {
+function sidebarSlots(document2, activeThreadKey) {
+  const normalize = (value) => String(value ?? "").replace(/^local:/, "");
+  const rows = [...document2.querySelectorAll("[data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-id]")];
+  if (!rows.length && !document2.querySelector("[data-app-action-sidebar-project-create]")) {
+    throw new Error("Codex thread sidebar is unavailable");
+  }
+  const threads = /* @__PURE__ */ new Map();
+  const statuses = /* @__PURE__ */ new Map([
+    ["working", "working"],
+    ["unread", "unread"],
+    ["error", "error"],
+    ["awaiting-approval", "awaiting-approval"],
+    ["awaiting-response", "awaiting-response"],
+    ["needs-input", "attention"],
+    ["attention", "attention"]
+  ]);
+  for (const row of rows) {
+    if (row.getAttribute("data-app-action-sidebar-thread-kind") !== "local") continue;
+    const threadKey = row.getAttribute("data-app-action-sidebar-thread-id");
+    const id = normalize(threadKey);
+    const title = row.getAttribute("data-app-action-sidebar-thread-title")?.trim();
+    if (!id || !title || threads.has(id)) continue;
+    const indicator = row.getAttribute("data-sidebar-indicator");
+    const status = statuses.get(indicator) ?? (row.querySelector("[data-loading-indicator]") ? "working" : "idle");
+    const selected = id === normalize(activeThreadKey);
+    const needsAttention = status === "attention" || status.startsWith("awaiting-");
+    const priority = selected ? 0 : status === "working" || needsAttention ? 1 : 2;
+    threads.set(id, { threadKey, title, status, selected, priority });
+  }
+  const ordered = [...threads.values()].sort((a, b) => a.priority - b.priority).slice(0, 6);
+  return Array.from({ length: 6 }, (_, id) => {
+    const slot = ordered[id];
+    return slot ? { id, threadKey: slot.threadKey, title: slot.title, status: slot.status, selected: slot.selected } : { id, threadKey: null, title: null, status: "off", selected: false };
+  });
+}
+var snapshotExpression = (allowSidebar = false) => `(async () => {
   const startedAt = performance.now();
   const root = document.getElementById("root");
   const reactKey = root && Object.getOwnPropertyNames(root).find((key) => key.startsWith("__reactContainer$"));
@@ -4442,14 +4477,24 @@ var SNAPSHOT_EXPRESSION = `(async () => {
   const readSignalValue = ${readSignalValue.toString()};
   const readSource = (source) => {
     // A valid resolver may still refer to an old mount; periodically rediscover it.
-    if (!source || source.root !== root || !source.node?.store ||
+    if (!source || source.root !== root ||
         !Number.isFinite(source.discoveredAt) || Date.now() - source.discoveredAt >= 2000) {
       throw new Error("Cached Codex Micro source is stale");
     }
+    if (source.sidebar && ${allowSidebar}) return readSidebar();
     const slots = readSignalValue(source.node, source.resolver, source.contextMap);
     if (!validSlots(slots)) throw new Error("Cached Codex Micro slots are stale");
     return slots;
   };
+
+  const active = document.querySelector("[data-app-action-sidebar-thread-id][data-app-action-sidebar-thread-active=true]")
+    ?? document.querySelector("[data-app-action-sidebar-thread-id][aria-current=page]");
+  const sidebarActiveThreadKey = active?.getAttribute("data-app-action-sidebar-thread-id");
+  const activeThreadKey = document.querySelector("[data-above-composer-conversation-id]")
+    ?.getAttribute("data-above-composer-conversation-id")
+    ?? sidebarActiveThreadKey
+    ?? null;
+  const readSidebar = () => (${sidebarSlots.toString()})(document, sidebarActiveThreadKey ?? activeThreadKey);
 
   let source = globalThis[sourceKey];
   let found = null;
@@ -4473,10 +4518,6 @@ var SNAPSHOT_EXPRESSION = `(async () => {
     const rspackRuntime = slotSignalsUrl ? null : await resolveRspackRuntime({
       urls, importNamespace: (url) => import(url)
     });
-    if (!slotSignalsUrl && !rspackRuntime) {
-      throw new Error("Codex Micro slot signals are not loaded");
-    }
-
     const resolveMicroBus = ${resolveMicroBus.toString()};
     const bus = await resolveMicroBus({
       cachedBus: globalThis[Symbol.for("codex-keyboard-micro-bus")],
@@ -4497,7 +4538,7 @@ var SNAPSHOT_EXPRESSION = `(async () => {
         typeof candidate.resolve === "function" && typeof candidate.createSubscriberAtom === "function"
       )
       : (${rspackSlotResolvers.toString()})(rspackRuntime);
-    if (!resolvers.length) throw new Error("Codex Micro slot signals are not loaded");
+    if (!resolvers.length && !${allowSidebar}) throw new Error("Codex Micro slot signals are not loaded");
     let rootFiber = root[reactKey];
     while (rootFiber?.return) rootFiber = rootFiber.return;
     const queue = [rootFiber?.stateNode?.current ?? rootFiber];
@@ -4515,7 +4556,7 @@ var SNAPSHOT_EXPRESSION = `(async () => {
           value && typeof value.getQueryCache === "function" &&
           typeof value.getQueryData === "function"
         ) queryClients.add(value);
-        if (!(value instanceof Map)) continue;
+        if (!resolvers.length || !(value instanceof Map)) continue;
         for (const node of value.values()) {
           if (!node?.store || typeof node.store.get !== "function") continue;
           for (const resolver of resolvers) {
@@ -4542,7 +4583,12 @@ var SNAPSHOT_EXPRESSION = `(async () => {
       }
       queue.push(fiber.child, fiber.sibling);
     }
-    if (!found) throw new Error("Codex Micro slot store was not found");
+    if (!found) {
+      if (!${allowSidebar}) throw new Error("Codex Micro slot store was not found");
+      found = readSidebar();
+      source = { root, sidebar: true, discoveredAt: Date.now(), queryClients: [...queryClients] };
+      globalThis[sourceKey] = source;
+    }
   }
   let usage = null;
   const selectRateLimitQuery = ${selectRateLimitQuery.toString()};
@@ -4592,17 +4638,11 @@ var SNAPSHOT_EXPRESSION = `(async () => {
       };
     }
   } catch {}
-  const active = document.querySelector("[data-app-action-sidebar-thread-id][data-app-action-sidebar-thread-active=true]")
-    ?? document.querySelector("[data-app-action-sidebar-thread-id][aria-current=page]");
-  const activeThreadKey = document.querySelector("[data-above-composer-conversation-id]")
-    ?.getAttribute("data-above-composer-conversation-id")
-    ?? active?.getAttribute("data-app-action-sidebar-thread-id")
-    ?? null;
   const normalizeThreadKey = (value) => String(value ?? "").replace(/^local:/, "");
   return {
     composer: await (${composerControl.toString()})().catch(() => null),
     permissions: await (${permissionControl.toString()})().catch(() => null),
-    activeThreadKey,
+    activeThreadKey: source?.sidebar ? sidebarActiveThreadKey ?? activeThreadKey : activeThreadKey,
     slots: found.map((slot) => ({
       id: slot.id,
       threadKey: slot.threadKey ?? null,
@@ -4614,7 +4654,7 @@ var SNAPSHOT_EXPRESSION = `(async () => {
     })),
     usage,
     bridgeSnapshot: {
-      source: cacheHit ? "cache" : "discovery",
+      source: source?.sidebar ? "sidebar" : cacheHit ? "cache" : "discovery",
       durationMs: performance.now() - startedAt
     }
   };
@@ -4762,11 +4802,12 @@ var CodexCdpClient = class {
     await this.connect();
     try {
       try {
-        this.lastSnapshot = await this.evaluate(SNAPSHOT_EXPRESSION);
+        const useSidebar = this.platform === "win32" && this.lastSnapshot?.bridgeSnapshot?.source === "sidebar";
+        this.lastSnapshot = await this.evaluate(snapshotExpression(useSidebar));
       } catch (error) {
-        if (!/Codex Micro slot signals are not loaded/.test(error.message)) throw error;
+        if (!/Codex Micro slot (signals are not loaded|store was not found)/.test(error.message)) throw error;
         await this.refreshRendererResources();
-        this.lastSnapshot = await this.evaluate(SNAPSHOT_EXPRESSION);
+        this.lastSnapshot = await this.evaluate(snapshotExpression(this.platform === "win32"));
       }
       return this.lastSnapshot;
     } catch (error) {
@@ -4786,6 +4827,9 @@ var CodexCdpClient = class {
     return this.clickThreadKey(localThreadKey(threadId), slot);
   }
   async clickThreadKey(threadKey, slot) {
+    if (this.platform === "win32" && this.lastSnapshot?.bridgeSnapshot?.source === "sidebar") {
+      return this.activateThread(threadKey);
+    }
     let dispatched = false;
     try {
       await this.dispatchAgent(slot, threadKey, 1);
@@ -4911,10 +4955,10 @@ var CodexCdpClient = class {
     return this.evaluate(`(async () => {
       const key = ${JSON.stringify(threadKey)};
       const normalize = (value) => String(value ?? "").replace(/^local:/, "");
-      const current = () => document.querySelector("[data-above-composer-conversation-id]")
-        ?.getAttribute("data-above-composer-conversation-id")
-        ?? document.querySelector("[data-app-action-sidebar-thread-id][data-app-action-sidebar-thread-active=true]")
-          ?.getAttribute("data-app-action-sidebar-thread-id");
+      const current = () => document.querySelector("[data-app-action-sidebar-thread-id][data-app-action-sidebar-thread-active=true]")
+        ?.getAttribute("data-app-action-sidebar-thread-id")
+        ?? document.querySelector("[data-above-composer-conversation-id]")
+          ?.getAttribute("data-above-composer-conversation-id");
       if (normalize(current()) === normalize(key)) return true;
       const item = [...document.querySelectorAll("[data-app-action-sidebar-thread-id]")]
         .find((el) => normalize(el.getAttribute("data-app-action-sidebar-thread-id")) === normalize(key));
@@ -4930,10 +4974,13 @@ var CodexCdpClient = class {
       const isTaskNavigation =
         item.matches("[data-app-action-sidebar-thread-id][role=button]") ||
         item.matches("a[data-app-action-sidebar-thread-id][href]");
-      if (!isTaskNavigation || isPinControl(item)) {
+      const button = item.matches("[data-app-action-sidebar-thread-row]")
+        ? item.querySelector("button[data-interactive-row-button]") : null;
+      const target = button ?? (isTaskNavigation ? item : null);
+      if (!target || isPinControl(item) || isPinControl(target)) {
         throw new Error("Task navigation control is not available");
       }
-      item.click();
+      target.click();
       return true;
     })()`);
   }
@@ -4984,6 +5031,7 @@ var CodexCdpClient = class {
   disconnect() {
     const socket = this.socket;
     this.socket = null;
+    this.lastSnapshot = null;
     if (socket?.readyState === wrapper_default.OPEN) socket.close();
     for (const { reject, timer: timer2 } of this.pending.values()) {
       clearTimeout(timer2);
